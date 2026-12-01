@@ -41,7 +41,7 @@ CACHE_SECONDS = "1800"
 [[ratelimits]]
 name = "RL_IP"
 namespace_id = "1001"
-simple = { limit = 120, period = 60 }
+simple = { limit = 400, period = 60 }
 
 [[ratelimits]]
 name = "RL_USER"

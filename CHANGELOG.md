@@ -5,6 +5,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ## [Unreleased]
 
 ### Fixed
+- A "too many requests" card is no longer cached, so one visitor hitting the limit cannot affect others.
+- The per-IP limit is 400 uncached requests a minute (was 120), enough to browse the whole Store.
 - A used-up search quota (30 requests a minute) no longer benches a token for REST and GraphQL: quota is tracked per resource.
 - A rate-limited GraphQL answer is retried with another token from the pool.
 - Rate limits and outages are no longer titled "Needs a GitHub token".
