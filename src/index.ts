@@ -124,10 +124,13 @@ const ERROR_TITLE: Record<ErrorCode, string> = {
   internal: 'Something went wrong'
 };
 
+/** Only a feature that can't work without a token says so; rate limits and outages are temporary, whatever their message mentions. */
+const needsToken = (err: ApiError) => err.code !== 'rate_limited' && err.code !== 'upstream' && err.message.toLowerCase().includes('token');
+
 /** A hint on how to fix the error, when there's an obvious one. */
 function errorHint(err: ApiError): string | undefined {
   const m = err.message.toLowerCase();
-  if (m.includes('token')) return 'The server owner can add GITHUB_TOKEN (no scopes needed) to unlock this.';
+  if (needsToken(err) || m.includes('no github_token')) return'The server owner can add GITHUB_TOKEN (no scopes needed) to unlock this.';
   if (m.includes('not configured') || m.includes('not set up')) return 'This optional feature has to be enabled on the server; see the README.';
   if (err.code === 'rate_limited') return 'GitHub is limiting requests. The card fixes itself within a few minutes.';
   if (err.code === 'upstream') return 'The data source did not answer. Cached data is used as soon as it is available.';
@@ -141,10 +144,11 @@ function errorResponse(c: Ctx, err: ApiError, query: Query) {
   if (query.format === 'json') return jsonError(c, err);
   const tone = err.code === 'rate_limited' || err.code === 'upstream' ? 'warn' : err.code === 'bad_request' ? 'info' : 'error';
   const lower = err.message.toLowerCase();
-  const title = lower.includes('token') ? 'Needs a GitHub token' : lower.includes('not configured') || lower.includes('not set up') ? 'Not enabled on this server' : ERROR_TITLE[err.code];
+  const title = needsToken(err) ?'Needs a GitHub token' : lower.includes('not configured') || lower.includes('not set up') ? 'Not enabled on this server' : ERROR_TITLE[err.code];
   return c.body(messageCard(err.message, themeFromQuery(query), { title, hint: errorHint(err), tone }), 200, {
     ...SVG_HEADERS,
-    'Cache-Control': `public, max-age=${ERROR_CACHE[err.code]}`,
+    // a missing token is a server setting, not bad input: it must clear soon after the owner adds one
+    'Cache-Control': `public, max-age=${needsToken(err) ? 60 : ERROR_CACHE[err.code]}`,
     'X-Card-Error': err.code
   });
 }

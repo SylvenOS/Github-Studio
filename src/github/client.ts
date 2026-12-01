@@ -8,7 +8,7 @@ import {
   parseContributionHtml,
   type GqlRepoNode
 } from './parse';
-import { benchUntilReset, observe, pick, poolFor, poolStatus, type TokenState } from './tokens';
+import { benchUntilReset, isAvailable, observe, pick, poolFor, poolStatus, type Resource, type TokenState } from './tokens';
 import type { CalendarDay, ContributionDetail, DateRange, PinnedRepo, RepoDetail, RepoHealth, RepoSummary, StarHistory, StarPoint, Supporter, UserData, UserExtended, LanguageStat, YearLanguages } from './types';
 
 export * from './types';
@@ -619,7 +619,7 @@ export class GitHubClient {
     );
   }
 
-  private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+  private async graphql<T>(query: string, variables: Record<string, unknown>, failovers = 2): Promise<T> {
     const res = await this.request(`${API}/graphql`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -632,6 +632,8 @@ export class GitHubClient {
       if (e.type === 'NOT_FOUND') throw notFound('GitHub user not found');
       if (e.type === 'RATE_LIMITED') {
         if (this.lastToken) benchUntilReset(this.lastToken);
+        // GraphQL reports this with HTTP 200, so request() cannot fail over on its own
+        if (failovers > 0 && pick(this.pool, 'graphql')) return this.graphql<T>(query, variables, failovers - 1);
         throw rateLimited('GitHub API rate limit exceeded');
       }
       // details go to the log, not to the public error card
@@ -758,6 +760,7 @@ export class GitHubClient {
     const { auth = true, ...rest } = init;
     const useTokens = auth && this.pool.length > 0 && url.startsWith(API);
     const attempts = useTokens ? Math.min(3, this.pool.length + 1) : 2;
+    const resource: Resource = url.startsWith(`${API}/search/`) ? 'search' : url === `${API}/graphql` ? 'graphql' : 'core';
     const tried = new Set<TokenState>();
     let lastError: ApiError = upstream('GitHub did not respond in time');
 
@@ -772,7 +775,7 @@ export class GitHubClient {
       let token: TokenState | undefined;
       if (useTokens) {
         // prefer an untried token; for 5xx/timeouts a healthy token may be retried
-        token = pick(this.pool, tried) ?? pick(this.pool, new Set());
+        token = pick(this.pool, resource, tried) ?? pick(this.pool, resource);
         if (!token) {
           lastError = rateLimited('All configured GitHub tokens are rate-limited right now');
           break;
@@ -785,8 +788,8 @@ export class GitHubClient {
       this.subrequests++;
       try {
         const res = await fetch(url, { ...rest, headers, signal: AbortSignal.timeout(Math.min(PER_CALL_MS, left)) });
-        if (token) observe(token, res);
-        const tokenProblem = !!token && (res.status === 401 || res.status === 429 || (res.status === 403 && token.downUntil > Date.now()));
+        if (token) observe(token, resource, res);
+        const tokenProblem = !!token && (res.status === 401 || res.status === 429 || (res.status === 403 && !isAvailable(token, resource)));
         const retryable = res.status >= 500 || tokenProblem || (!token && res.status === 429);
         if (retryable && i < attempts - 1) {
           await sleep(jitter(i));

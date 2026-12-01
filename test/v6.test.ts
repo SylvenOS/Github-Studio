@@ -47,6 +47,7 @@ describe('fixes found with real data', () => {
     assertWellFormedSvg(svg);
     expect(svg).toContain('Needs a GitHub token');
     expect(svg).toContain('GITHUB_TOKEN');
+    expect(res.headers.get('cache-control')).toContain('max-age=60');
     expect(await (await get('/api/stats?username=octo&layout=nope&hide=x')).text()).not.toContain('Something went wrong');
   });
   it('star history explains repositories without stars', async () => {

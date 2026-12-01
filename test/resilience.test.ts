@@ -93,6 +93,41 @@ describe('token pool failover', () => {
     vi.restoreAllMocks();
   });
 
+  it('an exhausted search quota does not block GraphQL or REST', async () => {
+    const reset = String(Math.floor(Date.now() / 1000) + 60);
+    const inner = mockGitHub();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/search/')) return Response.json({ items: [] }, { headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': reset } });
+      return inner(input, init);
+    }));
+    const client = new GitHubClient({ tokens: ['only'] });
+    await client.getRecentMergedPRs('octo');
+    expect((await client.getUser('octo')).login).toBe('octo');
+    expect(poolStatus(['only'])[0].healthy).toBe(true);
+  });
+
+  it('retries a rate-limited GraphQL answer with another token', async () => {
+    const inner = mockGitHub();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('authorization') === 'Bearer spent') return Response.json({ errors: [{ type: 'RATE_LIMITED', message: 'limit' }] });
+      return inner(input, init);
+    }));
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    expect((await new GitHubClient({ tokens: ['spent', 'fresh'] }).getUser('octo')).login).toBe('octo');
+    vi.restoreAllMocks();
+  });
+
+  it('a rate limit is never titled "Needs a GitHub token"', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 403, headers: { 'x-ratelimit-remaining': '0' } })));
+    for (const e of [env, {}]) {
+      clearMemoryCache();
+      resetTokenStates();
+      const svg = await (await get('/api/stats?username=octo', e)).text();
+      expect(svg).toContain('Taking a short break');
+      expect(svg).not.toContain('Needs a GitHub token');
+    }
+  });
+
   it('a card keeps rendering from stale data while GitHub is rate-limiting', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     mockGitHub();

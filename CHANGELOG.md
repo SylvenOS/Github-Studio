@@ -4,6 +4,12 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+- A used-up search quota (30 requests a minute) no longer benches a token for REST and GraphQL: quota is tracked per resource.
+- A rate-limited GraphQL answer is retried with another token from the pool.
+- Rate limits and outages are no longer titled "Needs a GitHub token".
+- "Needs a GitHub token" cards are cached for a minute instead of a day, so they clear soon after a token is added.
+
 ### Changed
 - The project is now called **GithubStudio** (previously ProfileFoundry). The live site moves to https://githubstudio.sylvenos.com. The Worker is now named `githubstudio` (previously `profilefoundry-api`); deploying under the new name creates a new Worker, so the views counter starts from zero. Exported files are now `githubstudio.config.json` and `.github/workflows/githubstudio.yml`.
 
