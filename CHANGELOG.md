@@ -5,6 +5,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ## [Unreleased]
 
 ### Fixed
+- Cards for accounts with hundreds of repositories no longer fail when GitHub is slow to list them all: they are drawn from the pages that arrived (most-starred first), so forks, languages and repository lists can be incomplete.
+- The streak card no longer loads repositories, and asks for past years in groups of three so busy accounts don't time out.
+- A timeout while reading GitHub's reply says "Temporarily unavailable" instead of "Something went wrong".
 - A "too many requests" card is no longer cached, so one visitor hitting the limit cannot affect others.
 - The per-IP limit is 400 uncached requests a minute (was 120), enough to browse the whole Store.
 - A used-up search quota (30 requests a minute) no longer benches a token for REST and GraphQL: quota is tracked per resource.

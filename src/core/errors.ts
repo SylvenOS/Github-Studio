@@ -23,6 +23,9 @@ export const upstream = (m: string) => new ApiError('upstream', m);
 
 export function toApiError(e: unknown): ApiError {
   if (e instanceof ApiError) return e;
+  // a fetch timeout can also hit while the body is still being read, outside the client's own handling
+  const name = (e as { name?: string } | null)?.name;
+  if (name === 'TimeoutError' || name === 'AbortError') return upstream('GitHub did not respond in time');
   console.error(e);
   return new ApiError('internal', 'Unexpected error while generating the card');
 }
