@@ -357,7 +357,12 @@ async function handleCard(c: Ctx, id: string) {
   const key = canonicalKey(new URL(c.req.url).origin, `/${pkg.version}/api/${card.id}`, query, allowedFor(card), card.extraParam);
   let client: GitHubClient | undefined;
   const [res, hit] = await edgeResponse(c, key, async () => {
-    if (await overLimit(c, query.username)) return errorResponse(c, rateLimited('Too many requests, please try again in a minute'), query);
+    if (await overLimit(c, query.username)) {
+      const res = errorResponse(c, rateLimited('Too many requests, please try again in a minute'), query);
+      // this is about one caller, not about the card: stored under the shared key, everyone would get it
+      res.headers.set('Cache-Control', NO_STORE);
+      return res;
+    }
     client = createClient(c);
     return renderCard(c, card, query, client);
   });

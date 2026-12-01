@@ -128,6 +128,14 @@ describe('token pool failover', () => {
     }
   });
 
+  it('a "too many requests" card is never cached for other visitors', async () => {
+    mockGitHub();
+    const limited = { ...env, RL_IP: { limit: async () => ({ success: false }) } };
+    const res = await app.request('/api/stats?username=octo', {}, limited);
+    expect(res.headers.get('x-card-error')).toBe('rate_limited');
+    expect(res.headers.get('cache-control')).toContain('no-store');
+  });
+
   it('a card keeps rendering from stale data while GitHub is rate-limiting', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     mockGitHub();

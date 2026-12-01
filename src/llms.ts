@@ -227,7 +227,7 @@ Every number is documented. "Token" means an exact value needs \`GITHUB_TOKEN\` 
 - Layered caching: a per-isolate memory cache in front of the edge cache. GitHub data has a soft TTL (fresh) and a 7-day hard TTL: stale data is served instantly while refreshing in the background, and if GitHub is down or rate-limiting the last good data keeps being served. Unknown users are cached negatively.
 - Token pool: requests go to the token with the most remaining quota. Revoked or rate-limited tokens are benched until reset and the request is retried on another token, with jittered backoff and a 9 second overall deadline.
 - Bounded work: at most 30 GitHub calls per card (Workers allows 50 sub-requests on the free plan), SVGs capped at 2.5 MB, avatars capped at 1 MB and 1 megapixel, outbound requests only to allowlisted https hosts with timeouts, size caps and no redirects.
-- Abuse protection: optional Workers Rate Limiting on cache misses only (default 120 requests per minute per IP, 60 per minute per username for GitHub's image proxy).
+- Abuse protection: optional Workers Rate Limiting on cache misses only (default 400 requests per minute per IP, 60 per minute per username for GitHub's image proxy).
 - Observability: one structured JSON log line per card request (card, username, cache hit or miss, status, milliseconds, GitHub calls), sampled.
 `);
 
