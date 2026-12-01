@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 - Cards for accounts with hundreds of repositories no longer fail when GitHub is slow to list them all: they are drawn from the pages that arrived (most-starred first), so forks, languages and repository lists can be incomplete.
+- The first repository request is smaller (50) and gets more time. A list that could not be finished in time is completed after the response; until then the card is cached for two minutes.
 - The streak card no longer loads repositories, and asks for past years in groups of three so busy accounts don't time out.
 - A timeout while reading GitHub's reply says "Temporarily unavailable" instead of "Something went wrong".
 - A "too many requests" card is no longer cached, so one visitor hitting the limit cannot affect others.

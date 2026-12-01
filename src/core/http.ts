@@ -10,6 +10,9 @@ export const META_CACHE = 'public, max-age=3600, s-maxage=3600';
 
 export const cacheHeader = (seconds: number) => `public, max-age=${seconds}, s-maxage=${seconds}, stale-while-revalidate=86400`;
 
+/** For responses drawn from incomplete data: short, and never served stale, so the full version replaces them. */
+export const PARTIAL_CACHE = 'public, max-age=120, s-maxage=120';
+
 export function cacheSeconds(c: Ctx, requested?: number): number {
   const fromEnv = Number.parseInt(c.env?.CACHE_SECONDS ?? '', 10);
   return requested ?? (Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : DEFAULT_CACHE_SECONDS);

@@ -173,6 +173,31 @@ describe('large accounts and timeouts', () => {
     expect(user.repos.length).toBeGreaterThan(0);
   });
 
+  it('finishes the list in the background, and caches the incomplete card only briefly meanwhile', async () => {
+    const inner = mockGitHub();
+    let laterPages = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = String(init?.body ?? '');
+      if (body.includes('$after') && body.includes('slowone')) {
+        // the first attempts (during the request) time out, the background one gets through
+        if (++laterPages <= 2) throw new DOMException('timed out', 'TimeoutError');
+        return Response.json({ data: { user: { repositories: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } });
+      }
+      const res = await inner(input, init);
+      if (!body.includes('twitterUsername')) return res;
+      const json = (await res.json()) as any;
+      json.data.user.repositories.pageInfo = { hasNextPage: true, endCursor: 'next' };
+      return Response.json(json);
+    }));
+    const first = await get('/api/stats?username=slowone');
+    expect(first.headers.get('x-card-error')).toBeNull();
+    expect(first.headers.get('cache-control')).toBe('public, max-age=120, s-maxage=120');
+    await vi.waitFor(async () => {
+      const next = await get('/api/stats?username=slowone');
+      expect(next.headers.get('cache-control')).toContain('max-age=1800');
+    }, { timeout: 4000, interval: 100 });
+  });
+
   it('the streak card never lists repositories', async () => {
     const fetchMock = mockGitHub({ calendarDays: 30 });
     const res = await get('/api/streak?username=octo');
