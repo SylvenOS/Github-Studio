@@ -157,12 +157,47 @@ describe('token pool failover', () => {
   });
 });
 
+describe('large accounts and timeouts', () => {
+  it('draws from the first page of repositories when GitHub cannot deliver the next one', async () => {
+    const inner = mockGitHub();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = String(init?.body ?? '');
+      if (body.includes('$after')) throw new DOMException('timed out', 'TimeoutError');
+      const res = await inner(input, init);
+      if (!body.includes('twitterUsername')) return res;
+      const json = (await res.json()) as any;
+      json.data.user.repositories.pageInfo = { hasNextPage: true, endCursor: 'next' };
+      return Response.json(json);
+    }));
+    const user = await new GitHubClient({ tokens: ['t'] }).getUser('octo');
+    expect(user.repos.length).toBeGreaterThan(0);
+  });
+
+  it('the streak card never lists repositories', async () => {
+    const fetchMock = mockGitHub({ calendarDays: 30 });
+    const res = await get('/api/streak?username=octo');
+    expect(res.headers.get('x-card-error')).toBeNull();
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body).includes('repositories('))).toBe(false);
+  });
+
+  it('a timeout while reading a reply is "temporarily unavailable", not an internal error', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      const res = new Response('{}');
+      res.json = () => Promise.reject(new DOMException('timed out', 'TimeoutError'));
+      return res;
+    }));
+    const res = await get('/api/stats?username=octo');
+    expect(res.headers.get('x-card-error')).toBe('upstream');
+  });
+});
+
 describe('request budget', () => {
-  it('a 15-year streak needs only a couple of GitHub calls (past years are batched)', async () => {
+  it('a 15-year streak needs only a handful of GitHub calls (past years are grouped)', async () => {
     const fetchMock = mockGitHub({ calendarDays: 30 });
     const res = await get('/api/streak?username=octo&years=15');
     expect(res.headers.get('x-card-error')).toBeNull();
-    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(4);
+    // join date + current year + at most 5 groups of past years
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(7);
   });
 });
 

@@ -127,9 +127,9 @@ export const streakCard = defineCard<Params, StreakResult>({
   },
 
   async load(client, p, common) {
-    const user = await client.getUser(common.username);
+    const createdAt = await client.getCreatedAt(common.username);
     const now = new Date();
-    const joined = user.createdAt ? new Date(user.createdAt).getUTCFullYear() : now.getUTCFullYear();
+    const joined = createdAt ? new Date(createdAt).getUTCFullYear() : now.getUTCFullYear();
     const first = Math.max(joined, now.getUTCFullYear() - p.years + 1);
     const ranges = Array.from({ length: now.getUTCFullYear() - first + 1 }, (_, i) => calendarYearRange(first + i, now));
     return streaksOf(await client.getCalendar(common.username, ranges), p.mode, p.exclude);
