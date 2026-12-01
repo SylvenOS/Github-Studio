@@ -94,6 +94,11 @@ function write(key: string, s: Omit<Stored, 'size'>, opts: CacheOptions) {
   opts.waitUntil?.(store);
 }
 
+/** Replaces a value, for work that finishes after its response was already sent. */
+export function store(key: string, v: unknown, opts: CacheOptions) {
+  write(key, { v, at: Date.now() }, opts);
+}
+
 /** Runs `load` once per key at a time, storing the outcome (value or negative result). */
 function refresh<T>(key: string, opts: CacheOptions, load: () => Promise<T>): Promise<T> {
   const pending = inflight.get(key);

@@ -48,6 +48,8 @@ export interface UserData {
   languages: LanguageStat[];
   /** `graphql` = full data; `rest` = token-less fallback with reduced accuracy. */
   source: 'graphql' | 'rest';
+  /** GitHub was too slow to list every repository: counts and lists derived from them may be short. */
+  partial?: boolean;
   company: string | null;
   location: string | null;
   website: string | null;

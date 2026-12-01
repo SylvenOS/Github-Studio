@@ -7,7 +7,7 @@ import type { CardDefinition } from './cards/types';
 import { cacheStats, canonicalKey, edgeResponse, l1Info } from './core/cache';
 import { applyCompat } from './core/compat';
 import { ApiError, badRequest, notFound, rateLimited, toApiError, type ErrorCode } from './core/errors';
-import { META_CACHE, assertAllowed, cacheHeader, cacheSeconds, jsonError, safeEqual, type Ctx } from './core/http';
+import { META_CACHE, PARTIAL_CACHE, assertAllowed, cacheHeader, cacheSeconds, jsonError, safeEqual, type Ctx } from './core/http';
 import { translator } from './core/i18n';
 import { withNumberFormat } from './core/text';
 import { COMMON_PARAMS, background, color, list, parseCommon, username, type ParamDoc, type Query } from './core/params';
@@ -165,7 +165,7 @@ async function renderCard(c: Ctx, card: CardDefinition, query: Query, client: Gi
     for (const u of card.users?.(params) ?? []) assertAllowed(c, u);
     const data = await card.load(client, params, common, { env: c.env ?? {}, waitUntil: waitUntilOf(c) });
     // cacheSeconds 0 = live (counters): never stored by us, camo or browsers
-    const cache = card.cacheSeconds === 0 ? NO_STORE : cacheHeader(card.cacheSeconds ?? cacheSeconds(c, common.cacheSeconds));
+    const cache = card.cacheSeconds === 0 ? NO_STORE : client.partial ? PARTIAL_CACHE : cacheHeader(card.cacheSeconds ?? cacheSeconds(c, common.cacheSeconds));
 
     if (common.format === 'text') {
       if (!card.toText) throw badRequest(`The ${card.id} card has no text format`);
@@ -326,11 +326,12 @@ app.get('/api/profile', async (c) => {
       assertAllowed(c, login);
       if (await overLimit(c, login)) throw rateLimited('Too many requests, please slow down');
       const wanted = c.req.query('plugins');
-      const user = await createClient(c).getUser(login);
+      const client = createClient(c);
+      const user = await client.getUser(login);
       const metrics = calculateProfileMetrics(user);
       const plugins = await runPlugins(login, wanted === 'none' ? [] : wanted ? list(wanted) : undefined);
       return c.json({ github: user, metrics, grade: calculateGrade(metrics), trophies: calculateTrophies(metrics), plugins }, 200, {
-        'Cache-Control': cacheHeader(cacheSeconds(c))
+        'Cache-Control': client.partial ? PARTIAL_CACHE : cacheHeader(cacheSeconds(c))
       });
     } catch (e) {
       return jsonError(c, e);

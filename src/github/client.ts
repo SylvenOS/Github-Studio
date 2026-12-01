@@ -1,4 +1,4 @@
-import { cached } from '../core/cache';
+import { cached, store } from '../core/cache';
 import { ApiError, badRequest, notFound, rateLimited, toApiError, upstream } from '../core/errors';
 import {
   aggregateRepos,
@@ -18,11 +18,18 @@ const API = 'https://api.github.com';
 const PER_CALL_MS = 6000;
 /** Whole client (one card request): keep well under GitHub camo's image timeout. */
 const DEADLINE_MS = 9000;
-/** Time kept free after listing repositories, for what the card still has to fetch (avatar, calendar). */
+/** Time kept free for what the card fetches after the repositories (avatar, calendar). */
+const AFTER_FIRST_PAGE_MS = 1000;
 const AFTER_PAGES_MS = 2000;
 /** Outgoing fetches per request. Workers' free plan allows 50 subrequests including cache operations. */
 const MAX_SUBREQUESTS = 30;
-const MAX_REPO_PAGES = 3; // 300 repositories
+const MAX_REPO_PAGES = 3; // 300 repositories (REST)
+const MAX_REPOS = 300; // GraphQL
+/** The first request must succeed for there to be a card at all, so it asks for less than the later ones. */
+const FIRST_PAGE = 50;
+/** How long listing may carry on after the card was sent (Workers allows about 30s). */
+const BACKGROUND_MS = 20_000;
+const BACKGROUND_PER_CALL_MS = 12_000;
 const MAX_AVATAR_BYTES = 1_000_000;
 const YEARS_PER_QUERY = 3;
 /** Past calendar years never change. */
@@ -51,7 +58,7 @@ export function calendarYearRange(year: number, now = new Date()): DateRange {
 
 // ---- GraphQL documents ----------------------------------------------------------------------
 
-const REPO_ARGS = 'ownerAffiliations:OWNER, privacy:PUBLIC, isFork:false, first:100, orderBy:{field:STARGAZERS, direction:DESC}';
+const REPO_ARGS = 'ownerAffiliations:OWNER, privacy:PUBLIC, isFork:false, orderBy:{field:STARGAZERS, direction:DESC}';
 const REPO_NODES = `nodes{ name description url stargazerCount forkCount isArchived pushedAt createdAt
   primaryLanguage{name color}
   languages(first:10, orderBy:{field:SIZE, direction:DESC}){ edges{ size node{name color} } } }
@@ -64,7 +71,7 @@ const USER_QUERY = `query($login:String!){ user(login:$login){
   pullRequests{totalCount} issues{totalCount}
   contributionsCollection{ totalCommitContributions totalPullRequestReviewContributions restrictedContributionsCount
     contributionCalendar{totalContributions} }
-  repositories(${REPO_ARGS}){ ${REPO_NODES} }
+  repositories(${REPO_ARGS}, first:${FIRST_PAGE}){ ${REPO_NODES} }
 }}`;
 
 /** Second-tier fields: only cards that show them pay for them. */
@@ -86,7 +93,7 @@ const EXTENDED_QUERY = `query($login:String!){ user(login:$login){
 }}`;
 
 const REPO_PAGE_QUERY = `query($login:String!,$after:String){ user(login:$login){
-  repositories(${REPO_ARGS}, after:$after){ ${REPO_NODES} } }}`;
+  repositories(${REPO_ARGS}, first:100, after:$after){ ${REPO_NODES} } }}`;
 
 const CALENDAR_FIELDS = 'contributionCalendar{ totalContributions weeks{ contributionDays{ date contributionCount contributionLevel } } }';
 
@@ -106,6 +113,23 @@ export const emptyExtended = (): UserExtended => ({
   contributionYears: [], reposContributedTo: 0, pullRequestContributions: 0, issueContributions: 0
 });
 
+interface Limits {
+  /** Epoch ms the call has to be done by. */
+  by?: number;
+  /** Longest single attempt. */
+  perCall?: number;
+}
+
+/** What one repository listing collected; `complete` is false when GitHub was too slow for all of it. */
+interface Listing {
+  user: any;
+  nodes: GqlRepoNode[];
+  complete: boolean;
+}
+
+/** Background listings in progress (cache key -> when to give up on them), so one account is listed once. */
+const finishing = new Map<string, number>();
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const jitter = (attempt: number) => Math.round(150 * 2 ** attempt * (0.5 + Math.random()));
 
@@ -117,6 +141,8 @@ export class GitHubClient {
   private readonly deadline = Date.now() + DEADLINE_MS;
   /** Upstream fetches made by this client (one client per incoming request). */
   subrequests = 0;
+  /** Set when this request used an incomplete repository list, so its response is only cached briefly. */
+  partial = false;
   private lastToken?: TokenState;
 
   constructor(opts: ClientOptions = {}) {
@@ -139,9 +165,11 @@ export class GitHubClient {
 
   getUser(login: string): Promise<UserData> {
     const mode = this.hasToken ? 'gql' : 'rest';
-    return this.cache(`user:${login.toLowerCase()}:${mode}`, () =>
-      this.hasToken ? this.getUserGraphQL(login) : this.getUserRest(login)
-    );
+    const key = `user:${login.toLowerCase()}:${mode}`;
+    return this.cache(key, () => (this.hasToken ? this.getUserGraphQL(login, key) : this.getUserRest(login))).then((user) => {
+      if (user.partial) this.partial = true;
+      return user;
+    });
   }
 
   /** Just the sign-up date, for cards that don't need the user's repositories (slow to list for large accounts). */
@@ -492,27 +520,59 @@ export class GitHubClient {
 
   // ---- GraphQL ------------------------------------------------------------------------------
 
-  private async getUserGraphQL(login: string): Promise<UserData> {
-    const { user } = await this.graphql<{ user: any }>(USER_QUERY, { login });
+  private async getUserGraphQL(login: string, key: string): Promise<UserData> {
+    try {
+      const listing = await this.listRepos(login, this.deadline - AFTER_FIRST_PAGE_MS, this.deadline - AFTER_PAGES_MS, DEADLINE_MS);
+      if (!listing.complete) this.finishLater(login, key);
+      return this.toUserData(listing);
+    } catch (e) {
+      // nothing to show this time, but the next visitor shouldn't hit the same wall
+      if (toApiError(e).code === 'upstream') this.finishLater(login, key);
+      throw e;
+    }
+  }
+
+  /**
+   * Profile plus repositories, most-starred first. Later pages hold the least-starred ones: if GitHub is
+   * too slow to list them, a card drawn from what arrived beats no card.
+   */
+  private async listRepos(login: string, firstBy: number, restBy: number, perCall: number): Promise<Listing> {
+    const { user } = await this.graphql<{ user: any }>(USER_QUERY, { login }, { by: firstBy, perCall });
     if (!user) throw notFound('GitHub user not found');
     const nodes: GqlRepoNode[] = [...user.repositories.nodes];
 
     let page = user.repositories.pageInfo;
-    // Further pages hold the least-starred repositories. If GitHub is too slow to list them, a card drawn
-    // from what arrived beats no card, so they stop early enough to leave time for the rest of the card.
-    const by = this.deadline - AFTER_PAGES_MS;
-    for (let i = 1; i < MAX_REPO_PAGES && page.hasNextPage; i++) {
+    while (page.hasNextPage && nodes.length < MAX_REPOS) {
       try {
-        const next = await this.graphql<{ user: any }>(REPO_PAGE_QUERY, { login, after: page.endCursor }, { by });
+        const next = await this.graphql<{ user: any }>(REPO_PAGE_QUERY, { login, after: page.endCursor }, { by: restBy, perCall });
         nodes.push(...next.user.repositories.nodes);
         page = next.user.repositories.pageInfo;
       } catch (e) {
         if (toApiError(e).code !== 'upstream') throw e;
-        console.warn(JSON.stringify({ evt: 'repos_partial', pages: i }));
-        break;
+        console.warn(JSON.stringify({ evt: 'repos_partial', repos: nodes.length }));
+        return { user, nodes, complete: false };
       }
     }
+    return { user, nodes: nodes.slice(0, MAX_REPOS), complete: true };
+  }
 
+  /** Lists everything again with a generous deadline, after the response, and caches the result if complete. */
+  private finishLater(login: string, key: string) {
+    if ((finishing.get(key) ?? 0) > Date.now()) return;
+    finishing.set(key, Date.now() + BACKGROUND_MS);
+    const job = (async () => {
+      await sleep(0); // let the caller store what it has first, so it can't overwrite the full list
+      const client = new GitHubClient({ tokens: this.tokens, ttl: this.ttl, waitUntil: this.waitUntil });
+      const by = Date.now() + BACKGROUND_MS;
+      const listing = await client.listRepos(login, by, by, BACKGROUND_PER_CALL_MS);
+      if (listing.complete) store(key, client.toUserData(listing), { ttl: this.ttl, waitUntil: this.waitUntil });
+    })()
+      .catch(() => console.warn(JSON.stringify({ evt: 'repos_background_failed' })))
+      .finally(() => finishing.delete(key));
+    this.waitUntil?.(job);
+  }
+
+  private toUserData({ user, nodes, complete }: Listing): UserData {
     const { repos, languages, stars, forks } = aggregateRepos(nodes);
     const cc = user.contributionsCollection;
     return {
@@ -535,6 +595,7 @@ export class GitHubClient {
       repos,
       languages,
       source: 'graphql',
+      ...(complete ? {} : { partial: true }),
       company: user.company || null,
       location: user.location || null,
       website: user.websiteUrl || null,
@@ -644,10 +705,11 @@ export class GitHubClient {
     );
   }
 
-  private async graphql<T>(query: string, variables: Record<string, unknown>, opts: { by?: number; failovers?: number } = {}): Promise<T> {
-    const { by, failovers = 2 } = opts;
+  private async graphql<T>(query: string, variables: Record<string, unknown>, opts: Limits & { failovers?: number } = {}): Promise<T> {
+    const { by, perCall, failovers = 2 } = opts;
     const res = await this.request(`${API}/graphql`, {
       by,
+      perCall,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, variables })
@@ -660,7 +722,7 @@ export class GitHubClient {
       if (e.type === 'RATE_LIMITED') {
         if (this.lastToken) benchUntilReset(this.lastToken);
         // GraphQL reports this with HTTP 200, so request() cannot fail over on its own
-        if (failovers > 0 && pick(this.pool, 'graphql')) return this.graphql<T>(query, variables, { by, failovers: failovers - 1 });
+        if (failovers > 0 && pick(this.pool, 'graphql')) return this.graphql<T>(query, variables, { by, perCall, failovers: failovers - 1 });
         throw rateLimited('GitHub API rate limit exceeded');
       }
       // details go to the log, not to the public error card
@@ -783,8 +845,8 @@ export class GitHubClient {
    * timeout they're retried (different token, jittered backoff) within the request's overall deadline.
    * Also enforces the per-request subrequest budget.
    */
-  private async request(url: string, init: RequestInit & { auth?: boolean; by?: number } = {}): Promise<Response> {
-    const { auth = true, by = this.deadline, ...rest } = init;
+  private async request(url: string, init: RequestInit & { auth?: boolean } & Limits = {}): Promise<Response> {
+    const { auth = true, by = this.deadline, perCall = PER_CALL_MS, ...rest } = init;
     const useTokens = auth && this.pool.length > 0 && url.startsWith(API);
     const attempts = useTokens ? Math.min(3, this.pool.length + 1) : 2;
     const resource: Resource = url.startsWith(`${API}/search/`) ? 'search' : url === `${API}/graphql` ? 'graphql' : 'core';
@@ -814,7 +876,7 @@ export class GitHubClient {
 
       this.subrequests++;
       try {
-        const res = await fetch(url, { ...rest, headers, signal: AbortSignal.timeout(Math.min(PER_CALL_MS, left)) });
+        const res = await fetch(url, { ...rest, headers, signal: AbortSignal.timeout(Math.min(perCall, left)) });
         if (token) observe(token, resource, res);
         const tokenProblem = !!token && (res.status === 401 || res.status === 429 || (res.status === 403 && !isAvailable(token, resource)));
         const retryable = res.status >= 500 || tokenProblem || (!token && res.status === 429);
