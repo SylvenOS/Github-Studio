@@ -52,7 +52,7 @@ export const pageHtml = `<!DOCTYPE html>
     <button id="tab-builder">README Studio</button>
   </nav>
   <span class="grow"></span>
-  <label class="who attention" title="Type any GitHub username to preview every card"><b>GitHub user</b><span>@</span><input type="text" id="username" value="" autocomplete="off" spellcheck="false" placeholder="e.g. akshaykurve" aria-label="GitHub username" aria-describedby="who-hint"><span class="who-hint" id="who-hint" role="note">Enter your GitHub username here</span></label>
+  <label class="who attention" title="Type any GitHub username to preview every card"><b>GitHub user</b><span>@</span><input type="text" id="username" value="" autocomplete="off" spellcheck="false" placeholder="e.g. SylvenOS" aria-label="GitHub username" aria-describedby="who-hint"><span class="who-hint" id="who-hint" role="note">Enter your GitHub username here</span></label>
   <div class="links">
     <a href="/about">About</a><a href="https://sylvenos.com" target="_blank" rel="noopener" title="GithubStudio is an open-source project by SylvenOS">by SylvenOS</a><a href="/api/cards">Cards</a><a href="/api/openapi.json">OpenAPI</a><a href="/api/themes">Themes</a>
     <button id="scheme" title="Switch light and dark" aria-label="Switch light and dark"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
